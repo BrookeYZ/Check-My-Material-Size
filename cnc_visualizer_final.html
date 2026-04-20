@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CNC Bed vs Material Visualizer</title>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #ffffff; color: #333; margin: 0; padding: 10px; }
+        .widget-container { display: flex; flex-wrap: wrap; gap: 20px; max-width: 1000px; margin: 0 auto; border: 1px solid #ddd; padding: 15px; border-radius: 8px; background-color: #f9f9f9; }
+        .controls { flex: 1; min-width: 280px; }
+        .visualization { flex: 2; min-width: 300px; display: flex; flex-direction: column; align-items: center; width: 100%; }
+        h3 { margin-top: 0; color: #2c3e50; }
+        .control-group { margin-bottom: 12px; background: #fff; padding: 10px; border-radius: 6px; border: 1px solid #eee; }
+        .control-group label { display: flex; justify-content: space-between; font-weight: 600; margin-bottom: 8px; font-size: 14px; }
+        select, input[type=range] { width: 100%; padding: 6px; cursor: pointer; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box; }
+        
+        .canvas-wrapper { width: 100%; max-width: 600px; aspect-ratio: 3 / 2; margin-bottom: 15px; }
+        canvas { border: 2px solid #2c3e50; background-color: #ecf0f1; box-shadow: 0 4px 6px rgba(0,0,0,0.1); width: 100%; height: 100%; display: block; }
+        
+        #warning-banner { margin-top: 5px; padding: 10px; border-radius: 6px; font-weight: bold; text-align: center; min-height: 24px; width: 100%; box-sizing: border-box; }
+        .safe { background-color: #d4edda; color: #155724; border: 1px solid #c3e6cb; }
+        .error { background-color: #f8d7da; color: #721c24; border: 1px solid #f5c6cb; }
+        .legend { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 5px; font-size: 12px; justify-content: center; }
+        .legend-item { display: flex; align-items: center; gap: 4px; }
+        .box { width: 14px; height: 14px; border: 1px solid #000; }
+        .box.bed { background: #ecf0f1; }
+        .box.material { background: #deb887; }
+        .box.design-safe { background: rgba(52, 152, 219, 0.7); }
+        .box.design-error { background: rgba(231, 76, 60, 0.8); }
+    </style>
+</head>
+<body>
+
+<div class="widget-container">
+    <div class="controls">
+        <h3>Configuration</h3>
+        
+        <div class="control-group">
+            <label>Machine Size Preset</label>
+            <select id="machineSelect">
+                <option value="1200,700">Trotec Laser Large SP500 (1200x700)</option>
+                <option value="1000,600">Trotec Medium SP400 (1000x600)</option>
+                <option value="1000,700">Epilog Laser (1000x700)</option>
+                <option value="800,500">Trotec Small SP360 (800x500)</option>
+            </select>
+        </div>
+        
+        <div class="control-group">
+            <label>Material Stock Preset</label>
+            <select id="materialSelect">
+                <option value="900,600">DMS Plywood (900x600)</option>
+                <option value="800,485">DMS Acrylic Full (800x485)</option>
+                <option value="800,220">DMS Acrylic OffCut (800x220)</option>
+                <option value="1020,760">DMS Cardboards (1020x760)</option>
+                <option value="custom">Custom Size...</option>
+            </select>
+        </div>
+
+        <div class="control-group">
+            <label>Custom Material Width <span><span id="matW_val">900</span> mm</span></label>
+            <input type="range" id="matW" min="50" max="1200" value="900">
+        </div>
+        <div class="control-group">
+            <label>Custom Material Height <span><span id="matH_val">600</span> mm</span></label>
+            <input type="range" id="matH" min="50" max="800" value="600">
+        </div>
+        
+        <div class="control-group">
+            <label>Design Width <span><span id="desW_val">300</span> mm</span></label>
+            <input type="range" id="desW" min="10" max="1200" value="300">
+        </div>
+        <div class="control-group">
+            <label>Design Height <span><span id="desH_val">150</span> mm</span></label>
+            <input type="range" id="desH" min="10" max="800" value="150">
+        </div>
+        
+        <div class="control-group">
+            <label>Design X Offset <span><span id="offX_val">0</span> mm</span></label>
+            <input type="range" id="offX" min="0" max="1200" value="0">
+        </div>
+        <div class="control-group">
+            <label>Design Y Offset <span><span id="offY_val">0</span> mm</span></label>
+            <input type="range" id="offY" min="0" max="800" value="0">
+        </div>
+    </div>
+    
+    <div class="visualization">
+        <div class="canvas-wrapper">
+            <canvas id="vizCanvas" width="600" height="400"></canvas>
+        </div>
+        
+        <div class="legend">
+            <div class="legend-item"><div class="box bed"></div> Machine</div>
+            <div class="legend-item"><div class="box material"></div> Material</div>
+            <div class="legend-item"><div class="box design-safe"></div> Safe</div>
+            <div class="legend-item"><div class="box design-error"></div> Error</div>
+        </div>
+        <div id="warning-banner" class="safe">
+            ✅ Safe: Design fits inside material.
+        </div>
+    </div>
+</div>
+
+<script>
+window.onload = function() {
+    var canvas = document.getElementById('vizCanvas');
+    var ctx = canvas.getContext('2d');
+    var banner = document.getElementById('warning-banner');
+
+    var sliders = ['matW', 'matH', 'desW', 'desH', 'offX', 'offY'];
+    var standardInputs = ['machineSelect', 'desW', 'desH', 'offX', 'offY'];
+
+    // Handle Preset Dropdown Logic
+    document.getElementById('materialSelect').addEventListener('change', function() {
+        if (this.value !== 'custom') {
+            var vals = this.value.split(',');
+            document.getElementById('matW').value = vals[0];
+            document.getElementById('matH').value = vals[1];
+            update();
+        }
+    });
+
+    // Handle Custom Material Sliders Logic
+    function handleCustomMaterial() {
+        document.getElementById('materialSelect').value = 'custom';
+        update();
+    }
+    document.getElementById('matW').addEventListener('input', handleCustomMaterial);
+    document.getElementById('matH').addEventListener('input', handleCustomMaterial);
+
+    // Standard update function for all other inputs
+    for (var k = 0; k < standardInputs.length; k++) {
+        document.getElementById(standardInputs[k]).addEventListener('input', update);
+        document.getElementById(standardInputs[k]).addEventListener('change', update);
+    }
+
+    function update() {
+        for (var i = 0; i < sliders.length; i++) {
+            var id = sliders[i];
+            document.getElementById(id + '_val').innerText = document.getElementById(id).value;
+        }
+        draw();
+    }
+
+    function draw() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        // Parse Machine
+        var machineVals = document.getElementById('machineSelect').value.split(',');
+        var machW = parseInt(machineVals[0], 10);
+        var machH = parseInt(machineVals[1], 10);
+
+        // Parse Custom Material Sliders instead of dropdown
+        var matW = parseInt(document.getElementById('matW').value, 10);
+        var matH = parseInt(document.getElementById('matH').value, 10);
+
+        // Parse Design
+        var desW = parseInt(document.getElementById('desW').value, 10);
+        var desH = parseInt(document.getElementById('desH').value, 10);
+        var offX = parseInt(document.getElementById('offX').value, 10);
+        var offY = parseInt(document.getElementById('offY').value, 10);
+
+        var scale = 0.5;
+        var bedX = 0;
+        var bedY = canvas.height - (machH * scale);
+
+        // 1. Draw Machine Bed
+        ctx.fillStyle = '#ecf0f1';
+        ctx.fillRect(bedX, bedY, machW * scale, machH * scale);
+        
+        ctx.strokeStyle = '#bdc3c7';
+        ctx.lineWidth = 1;
+        for(var x = 0; x <= machW; x += 100) {
+            ctx.beginPath(); ctx.moveTo(bedX + x*scale, bedY); ctx.lineTo(bedX + x*scale, bedY + machH*scale); ctx.stroke();
+        }
+        for(var y = 0; y <= machH; y += 100) {
+            ctx.beginPath(); ctx.moveTo(bedX, bedY + y*scale); ctx.lineTo(bedX + machW*scale, bedY + y*scale); ctx.stroke();
+        }
+
+        ctx.strokeStyle = '#2c3e50';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(bedX, bedY, machW * scale, machH * scale);
+
+        // 2. Draw Material Stock
+        var matX = 0;
+        var matY = canvas.height - (matH * scale);
+        
+        ctx.fillStyle = 'rgba(222, 184, 135, 0.8)';
+        ctx.strokeStyle = '#8b4513';
+        ctx.lineWidth = 2;
+        ctx.fillRect(matX, matY, matW * scale, matH * scale);
+        ctx.strokeRect(matX, matY, matW * scale, matH * scale);
+        
+        // Origin Dot
+        ctx.fillStyle = '#c0392b';
+        ctx.beginPath();
+        ctx.arc(0, canvas.height, 6, 0, 2 * Math.PI);
+        ctx.fill();
+
+        // 3. Error Logic
+        var errorMsg = "";
+        var isError = false;
+
+        if (matW > machW || matH > machH) {
+            isError = true;
+            errorMsg = "⚠️ Material is physically larger than machine bed! ";
+        }
+        if (offX < 0 || offY < 0 || (offX + desW) > matW || (offY + desH) > matH) {
+            isError = true;
+            errorMsg += "⚠️ Design falls outside physical material stock!";
+        }
+
+        // 4. Draw Design Part
+        var desX = offX * scale;
+        var desY = canvas.height - (offY * scale) - (desH * scale);
+        
+        if (isError) {
+            ctx.fillStyle = 'rgba(231, 76, 60, 0.8)'; 
+            ctx.strokeStyle = '#c0392b';
+            banner.className = 'error';
+            banner.innerText = errorMsg;
+        } else {
+            ctx.fillStyle = 'rgba(52, 152, 219, 0.7)'; 
+            ctx.strokeStyle = '#2980b9';
+            banner.className = 'safe';
+            banner.innerText = '✅ Safe: Design fits inside material.';
+        }
+
+        ctx.fillRect(desX, desY, desW * scale, desH * scale);
+        ctx.strokeRect(desX, desY, desW * scale, desH * scale);
+        
+        ctx.fillStyle = '#333';
+        ctx.font = '12px sans-serif';
+        ctx.fillText('(0,0) Origin', 10, canvas.height - 10);
+    }
+
+    // Force an initial draw
+    update();
+};
+</script>
+</body>
+</html>
